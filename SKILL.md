@@ -1,41 +1,113 @@
 ---
 name: kais-TTS-agent
-version: 1.0.0
-description: "TTS 拟人化语音创作技巧。引擎：Speech-AI-Forge (Qwen3-TTS 1.7B)，控制框架：kais-gold-team/kais-hub。专注情感标签、韵律控制、自然语言指令等创作方法论，让合成语音更接近真人表达。触发词：TTS生成, 语音生成, 拟人化语音, 情感TTS, AI配音, kais-tts, TTS agent, 语音合成, express speech, emotional TTS, 旁白生成, 角色配音, TTS技巧, 语音创作"
+version: 2.0.0
+description: "TTS 拟人化语音生成与创作技巧。自动调用 kais-gold-team TTS API 生成语音，支持情感标签、韵律控制、自然语言指令。引擎：edge-tts + CosyVoice，编排：kais-gold-team/kais-hub。触发词：TTS生成, 语音生成, 拟人化语音, 情感TTS, AI配音, kais-tts, TTS agent, 语音合成, 生成语音, 朗读, 念出来, say it, text to speech, 旁白生成, 角色配音, TTS技巧, 语音创作, 朗读这段话"
 ---
 
 # kais-TTS-agent
 
-TTS 拟人化语音创作技巧指南。让 AI 合成语音不再"机器味"，而是像真人一样有情感、有节奏、有呼吸。
+TTS 拟人化语音生成与创作技巧。自动调用 kais-gold-team TTS API 生成语音，让 AI 合成语音不再"机器味"。
 
-## 引擎与控制框架
+## 自动化语音生成
 
-- **TTS 引擎**: Speech-AI-Forge（fork 版），Qwen3-TTS-12Hz-1.7B
-  - 模型变体：CustomVoice（9种预设音色）、VoiceDesign（自然语言创建音色）、Base（声音克隆）
-  - API 端点：`POST /v2/tts`
-- **任务编排**: [kais-gold-team/kais-hub](https://github.com/kaiger666888/kais-gold-team) — 双机分布式系统
-  - Control Node（低配机）→ Telegram Bot → 任务调度
-  - Worker Node（高配 Ubuntu + GPU）→ Docker 容器 → Speech-AI-Forge → 音频生成
-  - 数据流：Telegram 文本 → Syncthing 同步 → Forge API 推理 → SFTP 回传 → 交付
+OpenClaw 收到文本后，通过 SSH 调用高配机 TTS API 生成语音并回传音频。
 
-### API 调用格式
+### 架构
 
-```python
-payload = {
-    "text": "要合成的文本",
-    "tts": {"mid": "qwen3-tts-17cv"},       # CustomVoice 模型
-    "spk": {"from_spk_name": "Chelsie"},     # 预设音色名
-    "encoder": {"format": "mp3"},             # 输出格式
-}
-# VoiceDesign 模型需额外加 instruction 参数
-payload["instruction"] = "用温柔缓慢的语速朗读"
+```
+Telegram/飞书 → OpenClaw (192.168.71.140)
+                    ↓ SSH
+               kais-gold-team API (192.168.71.166:8002)
+                    ↓
+               TTS Engine (edge-tts / CosyVoice)
+                    ↓
+               SCP 下载 + ffmpeg 转 ogg
+                    ↓
+               发送音频回用户
 ```
 
-> 引擎接口详见 kais-gold-team/kais-hub `demo_tts.py` 和 `docs/tts-integration-decision.md`
+### 快速生成
+
+```bash
+# 最简单的调用
+bash ~/.openclaw/workspace/skills/kais-TTS-agent/scripts/tts_generate.sh \
+  --text "你好世界"
+
+# 指定输出路径
+bash ~/.openclaw/workspace/skills/kais-TTS-agent/scripts/tts_generate.sh \
+  --text "这是要朗读的文本" \
+  --output /tmp/my_audio.ogg
+
+# 英文语音
+bash ~/.openclaw/workspace/skills/kais-TTS-agent/scripts/tts_generate.sh \
+  --text "Hello world" \
+  --voice en-US-JennyNeural \
+  --language en
+```
+
+### OpenClaw 集成流程
+
+当用户在 Telegram 说"把这段话转成语音"或类似意图时：
+
+1. **解析请求**：提取要合成的文本，可选的情感/语速/音色参数
+2. **调用脚本**：
+   ```bash
+   RESULT=$(bash ~/.openclaw/workspace/skills/kais-TTS-agent/scripts/tts_generate.sh \
+     --text "用户文本" \
+     --voice "zh-CN-XiaoxiaoNeural" \
+     --backend "edge-tts" \
+     --output "/tmp/tts-output.ogg")
+   OUTPUT_FILE=$(echo "$RESULT" | tail -1 | jq -r '.output')
+   ```
+3. **发送音频**：用 message tool 将 ogg 文件以语音消息形式发送
+4. **清理**：`rm -f "$OUTPUT_FILE"`
+
+### 可用音色
+
+**中文 (edge-tts)**：
+| 音色 ID | 风格 |
+|---------|------|
+| zh-CN-XiaoxiaoNeural | 女声，通用（默认） |
+| zh-CN-YunxiNeural | 男声，自然 |
+| zh-CN-YunjianNeural | 男声，沉稳 |
+| zh-CN-XiaoyiNeural | 女声，活泼 |
+| zh-CN-YunyangNeural | 男声，新闻播报 |
+
+**英文 (edge-tts)**：
+| 音色 ID | 风格 |
+|---------|------|
+| en-US-JennyNeural | 女声，通用 |
+| en-US-GuyNeural | 男声，自然 |
+| en-US-AriaNeural | 女声，温暖 |
+
+**CosyVoice (GPU)**：
+| 参数值 | 说明 |
+|--------|------|
+| backend: cosyvoice | GPU 推理，质量更高但需要 GPU 资源 |
+
+### API 详情
+
+- **端点**: `POST http://127.0.0.1:8002/api/v1/tasks` (通过 SSH 访问)
+- **请求体**: `{"task_id":"...", "type":"tts", "params":{"text":"...", "voice":"...", "speed":1.0, "language":"zh", "backend":"edge-tts"}, "priority":"normal"}`
+- **优先级**: `normal` | `high` | `critical`
+- **后端**: `edge-tts`(快速稳定) | `cosyvoice`(高质量GPU) | `auto`
+- **输出**: `file:///mnt/agents/output/{task_id}/voice.wav`
+
+### 环境变量
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| TTS_SSH_HOST | kai@192.168.71.166 | SSH 连接地址 |
+| TTS_API_PORT | 8002 | 远程 API 端口 |
+| TTS_OUTPUT_DIR | /tmp/tts-output | 本地临时目录 |
 
 ---
 
-## 创作技巧核心：三层控制
+## 创作技巧（高级）
+
+当需要超越默认音色的拟人化效果时，使用以下技巧。这些主要适用于 CosyVoice 后端的 instruction 参数。
+
+### 三层控制体系
 
 ```
 Layer 1: 自然语言指令（instruction）  ← 最强，VoiceDesign 模型专属
@@ -45,7 +117,7 @@ Layer 3: 韵律标记（ChatTTS 风格）     ← 精细，词级控制
 
 ---
 
-## Layer 1：自然语言指令（推荐）
+### Layer 1：自然语言指令（推荐）
 
 VoiceDesign 模型原生理解自然语言描述，这是拟人化最直接的方式。
 
@@ -92,7 +164,7 @@ VoiceDesign 模型原生理解自然语言描述，这是拟人化最直接的�
 
 ---
 
-## Layer 2：情感标签系统
+### Layer 2：情感标签系统
 
 灵感来自 Orpheus-TTS 的标签方案，适配到 Qwen3-TTS 的 instruction 参数。
 
@@ -149,7 +221,7 @@ VoiceDesign 模型原生理解自然语言描述，这是拟人化最直接的�
 
 ---
 
-## Layer 3：韵律标记（词级精细控制）
+### Layer 3：韵律标记（词级精细控制）
 
 ChatTTS 风格标记，适合需要精确控制停顿和节奏的场景。
 
@@ -172,9 +244,9 @@ text = "这个问题嘛[laugh]其实不难回答。"
 
 ---
 
-## 创作模式速查
+### 创作模式速查
 
-### 旁白/有声书
+#### 旁白/有声书
 
 ```
 指令: "讲故事的方式，语速缓慢，充满画面感，像在给孩子读睡前故事"
@@ -185,7 +257,7 @@ text = "这个问题嘛[laugh]其实不难回答。"
   - 适当用 [uv_break] 模拟思考停顿
 ```
 
-### 对话/角色配音
+#### 对话/角色配音
 
 ```
 指令: 每个角色单独一段，用不同指令
@@ -196,7 +268,7 @@ text = "这个问题嘛[laugh]其实不难回答。"
   - 注意: 每个角色需单独 API 调用，拼接处可能有韵律断裂
 ```
 
-### 新闻播报
+#### 新闻播报
 
 ```
 指令: "新闻播报风格，吐字清晰，语速平稳，不带个人情感"
@@ -206,7 +278,7 @@ text = "这个问题嘛[laugh]其实不难回答。"
   - 专业术语前加 [uv_break] 做微停顿
 ```
 
-### 情感表达/配音
+#### 情感表达/配音
 
 ```
 指令: 根据场景选择对应情感 + 强度
@@ -219,7 +291,7 @@ text = "这个问题嘛[laugh]其实不难回答。"
   - 情感高峰前加 [long_pause] 做铺垫
 ```
 
-### 播客/闲聊
+#### 播客/闲聊
 
 ```
 指令: "像和朋友聊天一样，自然随意，偶尔带点犹豫和口头禅"
@@ -231,7 +303,7 @@ text = "这个问题嘛[laugh]其实不难回答。"
 
 ---
 
-## 关键注意事项
+### 关键注意事项
 
 1. **文本 > 指令**：模型主要靠文本语义理解情感，指令只是辅助。写好文本比写好指令更重要
 2. **分段 ≤ 200 字符**：超长文本必须分段，否则质量下降
@@ -241,7 +313,7 @@ text = "这个问题嘛[laugh]其实不难回答。"
 6. **不要过度控制**：太复杂的指令反而让模型困惑。简单、具体的描述效果最好
 7. **多轮迭代**：同一文本尝试 3-5 种不同指令，选最佳效果
 
-## 限制与已知问题
+### 限制与已知问题
 
 1. Qwen3-TTS 不原生解析内联情感标签，需预处理转为 instruction
 2. Base 模型的 instruction 效果有限，优先用 CustomVoice 或 VoiceDesign
